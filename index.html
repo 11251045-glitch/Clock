@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>粒子重力場</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #000; overflow: hidden; touch-action: none; }
+  canvas { display: block; }
+
+.info {
+position: fixed; bottom: 24px; left: 50%;
+transform: translateX(-50%);
+color: rgba(255,255,255,0.3);
+font-family: monospace; font-size: 11px;
+letter-spacing: 0.15em; pointer-events: none;
+text-align: center; white-space: nowrap;
+}
+
+/* 手機上請求權限的按鈕 */
+#permission-btn {
+position: fixed; inset: 0;
+display: flex; flex-direction: column;
+justify-content: center; align-items: center;
+background: #000; gap: 16px;
+z-index: 10;
+}
+#permission-btn p {
+color: rgba(255,255,255,0.5);
+font-family: monospace; font-size: 13px;
+letter-spacing: 0.1em; text-align: center;
+line-height: 1.8; padding: 0 32px;
+}
+#permission-btn button {
+padding: 12px 32px;
+background: transparent;
+border: 1px solid rgba(150,100,255,0.6);
+color: rgba(150,100,255,1);
+font-family: monospace; font-size: 13px;
+letter-spacing: 0.15em; cursor: pointer;
+transition: all 0.2s;
+}
+#permission-btn button:hover { background: rgba(150,100,255,0.1); }
+#permission-btn.hidden { display: none; }
+</style>
+
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="info" id="info">MOVE MOUSE · CLICK TO EXPLODE</div>
+
+<!-- iOS 需要使用者手動觸發才能拿 DeviceOrientation 權限 -->
+
+<div id="permission-btn" class="hidden">
+  <p>這個體驗需要使用<br>手機的傾斜感應器</p>
+  <button id="grant-btn">允許傾斜控制</button>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const info = document.getElementById('info');
+
+function resize() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ── 重力向量（統一介面）──
+// 電腦用滑鼠位置模擬，手機用陀螺儀
+const gravity = { x: 0, y: 0 };
+let isMobile = false;
+let clickBurst = false;
+
+// 電腦：滑鼠
+window.addEventListener('mousemove', e => {
+  if (isMobile) return;
+  // 把滑鼠位置轉成重力方向（相對畫面中心）
+  const cx = canvas.width / 2, cy = canvas.height / 2;
+  gravity.x = (e.clientX - cx) / cx;   // -1 ~ 1
+  gravity.y = (e.clientY - cy) / cy;
+});
+window.addEventListener('click', () => { clickBurst = true; });
+
+// 手機：觸碰也可爆炸
+window.addEventListener('touchstart', () => { clickBurst = true; }, { passive: true });
+
+// ── 陀螺儀設定 ──
+function startGyro() {
+  isMobile = true;
+  info.textContent = '傾斜手機控制重力 · 點擊爆炸';
+
+  window.addEventListener('deviceorientation', e => {
+    // gamma = 左右傾斜（-90~90）, beta = 前後傾斜（-180~180）
+    const gx = (e.gamma || 0) / 45;   // 正規化到 -1~1（45度為最大）
+    const gy = (e.beta  || 0) / 45;
+    gravity.x = Math.max(-1, Math.min(1, gx));
+    gravity.y = Math.max(-1, Math.min(1, gy));
+  });
+}
+
+// iOS 13+ 需要權限
+function initGyro() {
+  if (typeof DeviceOrientationEvent === 'undefined') return; // 不支援
+
+  if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+    // iOS 13+：需要按鈕觸發
+    const permEl = document.getElementById('permission-btn');
+    permEl.classList.remove('hidden');
+    document.getElementById('grant-btn').addEventListener('click', async () => {
+      const result = await DeviceOrientationEvent.requestPermission();
+      if (result === 'granted') {
+        permEl.classList.add('hidden');
+        startGyro();
+      }
+    });
+  } else {
+    // Android / 舊 iOS：直接啟動
+    startGyro();
+  }
+}
+
+// 偵測是否手機
+if (/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent)) {
+  initGyro();
+}
+
+// ── 粒子 ──
+class Particle {
+  constructor() { this.reset(); }
+
+  reset() {
+    this.x  = Math.random() * canvas.width;
+    this.y  = Math.random() * canvas.height;
+    this.vx = (Math.random() - 0.5) * 3;
+    this.vy = (Math.random() - 0.5) * 3;
+    this.size  = Math.random() * 2.5 + 0.5;
+    const hue  = Math.random() * 80 + 200; // 藍～紫
+    this.color = `hsl(${hue}, 100%, 70%)`;
+    this.alpha = Math.random() * 0.6 + 0.4;
+  }
+
+  update(burst) {
+    const dx = gravity.x * canvas.width  - this.x + canvas.width  / 2;
+    const dy = gravity.y * canvas.height - this.y + canvas.height / 2;
+    const dist = Math.sqrt(dx * dx + dy * dy) + 1;
+
+    if (burst) {
+      // 爆炸：往反方向噴
+      this.vx -= (dx / dist) * 12;
+      this.vy -= (dy / dist) * 12;
+    } else {
+      // 正常：被重力吸引
+      const force = Math.min(3, 120 / dist);
+      this.vx += (dx / dist) * force * 0.04;
+      this.vy += (dy / dist) * force * 0.04;
+    }
+
+    this.vx *= 0.96;
+    this.vy *= 0.96;
+    this.x  += this.vx;
+    this.y  += this.vy;
+
+    if (this.x < -20 || this.x > canvas.width  + 20 ||
+        this.y < -20 || this.y > canvas.height + 20) {
+      this.reset();
+    }
+  }
+
+  draw() {
+    ctx.save();
+    ctx.globalAlpha = this.alpha;
+    ctx.fillStyle   = this.color;
+    ctx.shadowColor = this.color;
+    ctx.shadowBlur  = 10;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+const particles = Array.from({ length: 350 }, () => new Particle());
+
+function animate() {
+  requestAnimationFrame(animate);
+
+  ctx.fillStyle = 'rgba(0,0,0,0.18)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const burst = clickBurst;
+  clickBurst = false;
+
+  particles.forEach(p => { p.update(burst); p.draw(); });
+}
+
+animate();
+</script>
+
+</body>
+</html>
